@@ -9,6 +9,9 @@ Edren Audio
 5. Test Clean, Tight, Smooth, Warmth, Air, Space and Width, then save and
    reopen your FL Studio project. Width needs a stereo instance.
    A/B with Power, and lower Output if downstream plugins clip.
+6. If a vocal has sharp ringing, start Tame Harshness around 20%-35%.
+   The small Peak cut readout estimates the strongest current band cut.
+   Return to 0% to take this stage out of the signal path.
 
 This is an alpha for listening and FL Studio compatibility feedback.
 It is a native port of the browser prototype's controls and presets.

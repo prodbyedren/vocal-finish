@@ -1,4 +1,5 @@
 #include <JuceHeader.h>
+#include <atomic>
 #include "VocalDSP.h"
 
 class VocalFinish final : public juce::AudioProcessor {
@@ -12,11 +13,13 @@ class VocalFinish final : public juce::AudioProcessor {
   for(size_t i=0;i<vf::ids.size();++i)add(vf::ids[i],vf::names[i],0,100,vf::presets[0][i]);
   add("mix","Mix",0,100,100);
   add("output","Output",-18,12,0);
+  add("resonance","Tame Harshness",0,100,0);
   result.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"power",1},"Power",true));
   return result;
  }
  vf::DSP dsp;
 public:
+ std::atomic<float> peakTameDb{0};
  State params{*this,nullptr,"VocalFinishState",layout()};
  VocalFinish() : AudioProcessor(BusesProperties().withInput("Input",juce::AudioChannelSet::stereo(),true)
                                                  .withOutput("Output",juce::AudioChannelSet::stereo(),true)) {}
@@ -42,9 +45,11 @@ public:
   const auto get=[this](const char* id){return params.getRawParameterValue(id)->load(std::memory_order_relaxed);};
   for(size_t i=0;i<vf::ids.size();++i)settings.macros[i]=get(vf::ids[i]);
   settings.mix=get("mix");settings.output=get("output");settings.enabled=get("power")>.5f;
+  settings.resonance=get("resonance");
   auto active=getTotalNumInputChannels();
   for(int i=active;i<buffer.getNumChannels();++i)buffer.clear(i,0,buffer.getNumSamples());
   dsp.process(buffer.getArrayOfWritePointers(),active,buffer.getNumSamples(),settings);
+  peakTameDb.store(dsp.peakResonanceReductionDb(),std::memory_order_relaxed);
  }
  bool hasEditor()const override{return true;}
  juce::AudioProcessorEditor* createEditor()override;
@@ -97,16 +102,17 @@ public:
   g.setColour(juce::Colour(light));g.fillEllipse(juce::Rectangle<float>(4.f,4.f).withCentre(tip));
  }
 };
-class FinishEditor final : public juce::AudioProcessorEditor {
+class FinishEditor final : public juce::AudioProcessorEditor, private juce::Timer {
  using State=juce::AudioProcessorValueTreeState;
  VocalFinish& processor;
  SlateLook theme;
- juce::Label brand,title,subtitle,badge;
+ juce::Label brand,title,subtitle,badge,cutReadout;
+ juce::TooltipWindow tooltips{this,700};
  juce::ComboBox presets;
  juce::TextButton reset{"Reset"};
  juce::ToggleButton power{"Power"};
- std::array<juce::Slider,9> knobs;
- std::array<juce::Label,9> labels;
+ std::array<juce::Slider,10> knobs;
+ std::array<juce::Label,10> labels;
  std::vector<std::unique_ptr<State::SliderAttachment>> attaches;
  std::unique_ptr<State::ButtonAttachment> powerAttach;
  juce::Rectangle<int> macroPanel, footerPanel;
@@ -133,22 +139,25 @@ public:
   text(title,"Vocal Finish",35.f,SlateLook::light,true);
   text(subtitle,"Vocal shaping",12.f,SlateLook::muted);
   text(badge,"VST3  /  ALPHA",10.f,SlateLook::violet,true);
+  text(cutReadout,"",10.f,SlateLook::muted);
+  cutReadout.setJustificationType(juce::Justification::centredRight);
   badge.setJustificationType(juce::Justification::centred);
   for(int i=0;i<int(vf::presetNames.size());++i)presets.addItem(vf::presetNames[size_t(i)],i+1);
   presets.setTextWhenNothingSelected("Choose a preset");
   presets.onChange=[this]{if(presets.getSelectedId()>0)apply(presets.getSelectedId()-1);};
-  reset.onClick=[this]{apply(0);setValue("mix",100);setValue("output",0);setValue("power",1);
+  reset.onClick=[this]{apply(0);setValue("mix",100);setValue("output",0);setValue("resonance",0);setValue("power",1);
    presets.setSelectedId(1,juce::dontSendNotification);};
   addAndMakeVisible(presets);addAndMakeVisible(reset);addAndMakeVisible(power);
   powerAttach=std::make_unique<State::ButtonAttachment>(processor.params,"power",power);
   for(size_t i=0;i<knobs.size();++i){
    const auto macro=i<vf::ids.size();
-   const auto id=macro?vf::ids[i]:i==7?"mix":"output";
-   const auto name=macro?vf::names[i]:i==7?"Mix":"Output";
+   const auto id=macro?vf::ids[i]:i==7?"mix":i==8?"output":"resonance";
+   const auto name=macro?vf::names[i]:i==7?"Mix":i==8?"Output":"Tame Harshness";
    auto& knob=knobs[i];auto& label=labels[i];
    knob.setName(name);knob.setSliderStyle(macro?juce::Slider::RotaryVerticalDrag:juce::Slider::LinearHorizontal);
    knob.setTextBoxStyle(macro?juce::Slider::TextBoxBelow:juce::Slider::TextBoxRight,false,56,21);
    knob.setTextValueSuffix(i==8?" dB":" %");
+   if(i==9)knob.setTooltip("Softens sharp ringing when it sticks out. Leave at 0% to turn it off.");
    knob.setColour(juce::Slider::trackColourId,juce::Colour(SlateLook::violet));
    knob.setColour(juce::Slider::thumbColourId,juce::Colour(SlateLook::light));
    knob.setColour(juce::Slider::backgroundColourId,juce::Colour(0xff353847));
@@ -163,8 +172,14 @@ public:
   setResizable(true,true);
   setResizeLimits(580,310,1040,480);
   setSize(748,336);
+  startTimerHz(12);
  }
- ~FinishEditor()override{setLookAndFeel(nullptr);}
+ ~FinishEditor()override{stopTimer();setLookAndFeel(nullptr);}
+ void timerCallback()override{
+  const auto cut=processor.peakTameDb.load(std::memory_order_relaxed);
+  const auto label=cut>=.1f?juce::String("Peak cut: ")+juce::String(cut,1)+" dB":juce::String{};
+  cutReadout.setText(label,juce::dontSendNotification);
+ }
  void paint(juce::Graphics& g)override{
   g.fillAll(juce::Colour(SlateLook::background));
   auto card=[&](juce::Rectangle<int> bounds){
@@ -178,12 +193,16 @@ public:
  void resized()override{
   auto r=getLocalBounds().reduced(20,14);
   auto head=r.removeFromTop(88);
-  badge.setBounds(head.removeFromRight(100).removeFromTop(24));
+  auto sideHead=head.removeFromRight(120);
+  badge.setBounds(sideHead.removeFromTop(24).removeFromRight(100));
+  cutReadout.setBounds(sideHead.removeFromTop(21));
   brand.setBounds(head.removeFromTop(20));title.setBounds(head.removeFromTop(38));
   subtitle.setBounds(head.removeFromTop(19));
   auto actions=r.removeFromTop(34).reduced(0,3);
   presets.setBounds(actions.removeFromLeft(211));actions.removeFromLeft(8);
   reset.setBounds(actions.removeFromLeft(65));power.setBounds(actions.removeFromRight(68));
+  auto tame=actions.reduced(8,1);
+  labels[9].setBounds(tame.removeFromLeft(103));knobs[9].setBounds(tame);
   r.removeFromTop(11);
   footerPanel=r.removeFromBottom(47);
   r.removeFromBottom(10);
