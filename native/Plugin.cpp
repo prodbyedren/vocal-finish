@@ -102,11 +102,45 @@ public:
   g.setColour(juce::Colour(light));g.fillEllipse(juce::Rectangle<float>(4.f,4.f).withCentre(tip));
  }
 };
+// Shows the strongest linked band's instantaneous attenuation, not vocal output level.
+class ReductionMeter final : public juce::Component, public juce::SettableTooltipClient {
+ float peak=0.f;
+ bool enabled=false;
+public:
+ ReductionMeter(){
+  setTitle("Tame Harshness reduction");
+  setDescription("Strongest adaptive band cut in decibels, linked across stereo");
+  setTooltip("Shows the strongest current cut in one frequency band, not a volume drop across the full vocal.");
+ }
+ void update(float db,bool isEnabled){
+  const auto next=isEnabled?juce::jlimit(0.f,7.f,std::isfinite(db)?db:0.f):0.f;
+  if(std::abs(next-peak)<.035f&&isEnabled==enabled) return;
+  peak=next;enabled=isEnabled;repaint();
+ }
+ void paint(juce::Graphics& g)override{
+  auto bounds=getLocalBounds().reduced(1,1);
+  const auto active=enabled&&peak>=.1f;
+  auto textBounds=bounds.removeFromLeft(juce::jmin(102,bounds.getWidth()/2));
+  const auto label=active?juce::String("-")+juce::String(peak,1)+" dB cut":enabled?"Listening":"Reduction off";
+  g.setFont(juce::Font(juce::FontOptions(10.f)));
+  g.setColour(juce::Colour(active?SlateLook::violet:SlateLook::muted));
+  g.drawFittedText(label,textBounds,juce::Justification::centredLeft,1);
+  auto rail=bounds.toFloat().reduced(4.f,1.f);
+  rail=rail.withSizeKeepingCentre(rail.getWidth(),4.f);
+  g.setColour(juce::Colour(0xff343747));
+  g.fillRoundedRectangle(rail,2.f);
+  if(active){
+   g.setColour(juce::Colour(SlateLook::violet));
+   g.fillRoundedRectangle(rail.withLeft(rail.getRight()-rail.getWidth()*peak/7.f),2.f);
+  }
+ }
+};
 class FinishEditor final : public juce::AudioProcessorEditor, private juce::Timer {
  using State=juce::AudioProcessorValueTreeState;
  VocalFinish& processor;
  SlateLook theme;
- juce::Label brand,title,subtitle,badge,cutReadout;
+ juce::Label brand,title,subtitle,badge;
+ ReductionMeter reduction;
  juce::TooltipWindow tooltips{this,700};
  juce::ComboBox presets;
  juce::TextButton reset{"Reset"};
@@ -139,8 +173,7 @@ public:
   text(title,"Vocal Finish",35.f,SlateLook::light,true);
   text(subtitle,"Vocal shaping",12.f,SlateLook::muted);
   text(badge,"VST3  /  ALPHA",10.f,SlateLook::violet,true);
-  text(cutReadout,"",10.f,SlateLook::muted);
-  cutReadout.setJustificationType(juce::Justification::centredRight);
+  addAndMakeVisible(reduction);
   badge.setJustificationType(juce::Justification::centred);
   for(int i=0;i<int(vf::presetNames.size());++i)presets.addItem(vf::presetNames[size_t(i)],i+1);
   presets.setTextWhenNothingSelected("Choose a preset");
@@ -172,13 +205,14 @@ public:
   setResizable(true,true);
   setResizeLimits(580,310,1040,480);
   setSize(748,336);
-  startTimerHz(12);
+  startTimerHz(24);
+  timerCallback();
  }
  ~FinishEditor()override{stopTimer();setLookAndFeel(nullptr);}
  void timerCallback()override{
   const auto cut=processor.peakTameDb.load(std::memory_order_relaxed);
-  const auto label=cut>=.1f?juce::String("Peak cut: ")+juce::String(cut,1)+" dB":juce::String{};
-  cutReadout.setText(label,juce::dontSendNotification);
+  auto value=[this](const char* id){return processor.params.getRawParameterValue(id)->load(std::memory_order_relaxed);};
+  reduction.update(cut,value("power")>.5f&&value("resonance")>0.f&&value("mix")>0.f);
  }
  void paint(juce::Graphics& g)override{
   g.fillAll(juce::Colour(SlateLook::background));
@@ -195,15 +229,18 @@ public:
   auto head=r.removeFromTop(88);
   auto sideHead=head.removeFromRight(120);
   badge.setBounds(sideHead.removeFromTop(24).removeFromRight(100));
-  cutReadout.setBounds(sideHead.removeFromTop(21));
+
   brand.setBounds(head.removeFromTop(20));title.setBounds(head.removeFromTop(38));
   subtitle.setBounds(head.removeFromTop(19));
   auto actions=r.removeFromTop(34).reduced(0,3);
   presets.setBounds(actions.removeFromLeft(211));actions.removeFromLeft(8);
   reset.setBounds(actions.removeFromLeft(65));power.setBounds(actions.removeFromRight(68));
   auto tame=actions.reduced(8,1);
+  const auto tameLeft=tame.getX(),tameRight=tame.getRight();
   labels[9].setBounds(tame.removeFromLeft(103));knobs[9].setBounds(tame);
-  r.removeFromTop(11);
+  auto meter=r.removeFromTop(19);
+  reduction.setBounds(tameLeft,meter.getY(),tameRight-tameLeft,meter.getHeight());
+  r.removeFromTop(6);
   footerPanel=r.removeFromBottom(47);
   r.removeFromBottom(10);
   macroPanel=r;
