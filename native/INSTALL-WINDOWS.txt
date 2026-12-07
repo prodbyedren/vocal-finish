@@ -1,0 +1,17 @@
+VOCAL FINISH 0.1.0 - WINDOWS x64 VST3 TEST BUILD
+Edren Audio
+
+1. Extract the whole ZIP.
+2. Copy the whole "Vocal Finish.vst3" folder (not the inner binary) to:
+   C:\Program Files\Common Files\VST3\
+3. In FL Studio: Options > Manage plugins > Find installed plugins.
+4. On a Mixer track receiving vocal audio, add Vocal Finish in an FX slot.
+5. Test Clean, Tight, Smooth, Warmth, Air, Space and Width, then save and
+   reopen your FL Studio project. Width needs a stereo instance.
+   A/B with Power, and lower Output if downstream plugins clip.
+
+This is an alpha for listening and FL Studio compatibility feedback.
+It is a native port of the browser prototype's controls and presets.
+The native audio algorithms approximate the web prototype; they are not
+bit-identical. In the DAW use FL Studio's playback and render instead of
+the web prototype's Load Vocal / Export WAV controls.

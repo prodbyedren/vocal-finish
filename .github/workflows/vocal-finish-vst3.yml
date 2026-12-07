@@ -1,0 +1,37 @@
+name: Vocal Finish Windows VST3
+on:
+  push:
+    branches: [vocal-finish-vst3-alpha]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure x64 release
+        run: cmake -S native -B build -A x64
+      - name: Build Windows VST3 and DSP tests
+        run: cmake --build build --config Release --target VocalFinish_VST3 VocalFinishSmoke --parallel 2
+      - name: Test DSP
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package and verify bundle
+        shell: pwsh
+        run: |
+          $bundle = "build/VocalFinish_artefacts/Release/VST3/Vocal Finish.vst3"
+          $module = "$bundle/Contents/x86_64-win/Vocal Finish.vst3"
+          if (!(Test-Path $module -PathType Leaf)) { throw "VST3 module missing" }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $module))
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw "Not an x64 binary" }
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item -Recurse $bundle package
+          Copy-Item native/INSTALL-WINDOWS.txt package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vocal-Finish-Windows-x64-VST3-alpha
+          path: package/
+          if-no-files-found: error
+          retention-days: 14
